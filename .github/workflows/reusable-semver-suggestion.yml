@@ -37,9 +37,26 @@ jobs:
             first_release=0
           fi
 
+          # Subjects only: enough for a Conventional Commits call, and orders of
+          # magnitude smaller than full bodies. Breaking changes are still caught
+          # via the `!` marker in the subject, plus the BREAKING CHANGE grep below.
           commits_file=$(mktemp)
-          git log "$range" --format='%h|%s|%b%x00' > "$commits_file" 2>/dev/null || true
-          count=$(wc -l < "$commits_file" | tr -d ' ')
+          git log "$range" --format='%h %s' > "$commits_file" 2>/dev/null || true
+
+          # Append any BREAKING CHANGE footers so MAJOR bumps are not missed.
+          git log "$range" --format='%h%x09%b' 2>/dev/null \
+            | grep -i 'BREAKING CHANGE' >> "$commits_file" || true
+
+          # Count commits, not lines of text.
+          count=$(git rev-list --count "$range" 2>/dev/null || echo 0)
+
+          # Hard cap: a single argv entry is limited to 128 KiB on Linux, and we
+          # read this via --rawfile anyway, but keep the prompt bounded.
+          if [ "$(wc -c < "$commits_file")" -gt 200000 ]; then
+            head -c 200000 "$commits_file" > "$commits_file.cap"
+            printf '\n[... truncated: %s commits total ...]\n' "$count" >> "$commits_file.cap"
+            mv "$commits_file.cap" "$commits_file"
+          fi
 
           # ── 2. Short-circuit edge cases without calling Claude ────────
           if [ "$first_release" -eq 1 ]; then
@@ -58,7 +75,7 @@ jobs:
             jq -n \
               --arg model "claude-haiku-4-5" \
               --arg last_tag "$last_tag" \
-              --arg commits "$(cat "$commits_file")" \
+              --rawfile commits "$commits_file" \
               '{
                 model: $model,
                 max_tokens: 512,
@@ -67,7 +84,7 @@ jobs:
                   content: (
                     "You are suggesting the next semver bump for a release.\n\n" +
                     "Previous tag: " + $last_tag + "\n\n" +
-                    "Commits since (one per line, format `sha|subject|body`, blocks separated by NUL):\n" +
+                    "Commits since (one per line, format `sha subject`):\n" +
                     $commits + "\n\n" +
                     "Apply Conventional Commits semver rules:\n" +
                     "- `BREAKING CHANGE:` footer OR `!` after type (e.g. `feat!:`) → MAJOR\n" +
