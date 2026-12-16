@@ -1,0 +1,5 @@
+# Changes to shared workflows need approval from one of these owners.
+# reusable-dev-gitops-update.yml on main is trusted by GCP (gha-dev-gitops);
+# a change to it changes who can push to mtm-infrastructure-v2 argocd-dev.
+/.github/workflows/  @MTMVideo/mtmadmins @sarthak-mtm @shubhammtm
+/.github/CODEOWNERS  @MTMVideo/mtmadmins @sarthak-mtm @shubhammtm
