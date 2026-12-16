@@ -1,0 +1,152 @@
+name: Reusable — Point dev ArgoCD app at a branch
+
+# The ONLY workflow allowed to read cloudbuild-infra-repo-ssh-key.
+# GCP lets gha-dev-gitops be used only when the job's job_workflow_ref is
+# MTMVideo/.github/.github/workflows/reusable-dev-gitops-update.yml@refs/heads/main
+# (mtm-terraform-gcp envs/common/workload_identity_federation.tf).
+#
+# Rules for anyone editing this file:
+#   - never check out, build or run the calling repo's code in this job;
+#   - never put ${{ }} expressions inside run: (pass them through env:);
+#   - push only to argocd-dev, and only the files listed for the calling repo.
+# A new service that needs dev previews: add a line to the case list below.
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: Branch of the calling repo that the dev app should track
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate input and resolve this repo's dev app files
+        id: resolve
+        env:
+          BRANCH: ${{ inputs.branch }}
+          REPO: ${{ github.repository }} # the CALLING repo
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "$BRANCH" == *..* ]]; then
+            echo "::error::Invalid branch name"; exit 1
+          fi
+          case "${REPO#MTMVideo/}" in
+            agent-bench-api) FILES="agent-bench-system/agent-bench-api.yaml" ;;
+            agent-bench-evaluator) FILES="agent-bench-system/agent-bench-evaluator.yaml" ;;
+            agent-bench-executor) FILES="agent-bench-system/agent-bench-executor.yaml" ;;
+            ai-agent-matcher) FILES="ai-app/ai-agent-matcher.yaml" ;;
+            ai-context-builder) FILES="ai-app/ai-context-builder.yaml" ;;
+            ai-mcp-server) FILES="ai-app/ai-mcp-server.yaml" ;;
+            ai-orchestrator) FILES="ai-app/ai-orchestrator.yaml" ;;
+            config-service) FILES="config-app/config-service.yaml" ;;
+            conversation-api-gtw) FILES="conversation-app/conversation-api-gtw.yaml" ;;
+            conversation-api) FILES="conversation-app/conversation-api.yaml" ;;
+            conversation-websocket-router) FILES="conversation-app/conversation-websocket-router.yaml" ;;
+            drive-fe) FILES="drive-app/drive-fe.yaml" ;;
+            drive-migration-service) FILES="drive-app/drive-migration-service.yaml" ;;
+            event-tracker-service) FILES="event-tracker-app/event-tracker-service.yaml" ;;
+            iam-api-gateway) FILES="iam-app/iam-api-gateway.yaml" ;;
+            iam-service) FILES="iam-app/iam-service.yaml" ;;
+            mtm-analytics) FILES="default-app/analytics.yaml" ;;
+            mtm-core-proxy) FILES="default-app/core-proxy.yaml" ;;
+            mtm-datawarehouse) FILES="default-app/datawarehouse.yaml" ;;
+            mtm-drive-service) FILES="drive-app/mtm-drive-service.yaml" ;;
+            mtm-file) FILES="default-app/file.yaml" ;;
+            mtm-image-cropping-service) FILES="default-app/image-cropping-api.yaml default-app/image-cropping-worker.yaml" ;;
+            mtm-log-parser) FILES="default-app/log-parser.yaml" ;;
+            mtm-malware-scanner-gke) FILES="vulnerability-app/cronjob.yaml vulnerability-app/listener.yaml vulnerability-app/producer.yaml vulnerability-app/scanner.yaml" ;;
+            mtm-overlay-api) FILES="poc-app/mtm-overlay-api.yaml" ;;
+            mtm-resource-api) FILES="resource-app/resource-api.yaml" ;;
+            mtm-resource-app) FILES="resource-app/resource-app.yaml" ;;
+            notification-engine) FILES="notification-app/notification-engine.yaml" ;;
+            platform-admin-api) FILES="platform-app/platform-admin-api.yaml" ;;
+            platform-admin-gateway) FILES="platform-app/platform-admin-gtw.yaml" ;;
+            platform-admin-ui) FILES="platform-app/platform-admin-ui.yaml" ;;
+            portfolio-service) FILES="portfolio-app/portfolio-service.yaml" ;;
+            storage-api-gateway) FILES="storage-app/storage-api-gateway.yaml" ;;
+            storage-service) FILES="storage-app/storage-service.yaml" ;;
+            storage-websocket-router) FILES="storage-app/storage-websocket-router.yaml" ;;
+            studio-admin-api) FILES="platform-app/studio-admin-api.yaml" ;;
+            studio-admin-app) FILES="platform-app/studio-admin-app.yaml" ;;
+            studio-admin-gateway) FILES="platform-app/studio-admin-gtw.yaml" ;;
+            task-api-gateway) FILES="task-app/task-api-gateway.yaml" ;;
+            task-service) FILES="task-app/task-service.yaml" ;;
+            task-websocket-router) FILES="task-app/task-websocket-router.yaml" ;;
+            wallet-api) FILES="wallet-app/wallet-api.yaml" ;;
+            *) echo "::error::$REPO may not update dev ArgoCD apps"; exit 1 ;;
+          esac
+          git ls-remote --exit-code --heads \
+            "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "refs/heads/${BRANCH}" >/dev/null \
+            || { echo "::error::Branch does not exist in $REPO"; exit 1; }
+          echo "files=$FILES" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate as gha-dev-gitops
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/572951723952/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: gha-dev-gitops@mtm-video-studio-platform.iam.gserviceaccount.com
+          create_credentials_file: true
+
+      - name: Fetch infra repo key
+        id: key
+        uses: google-github-actions/get-secretmanager-secrets@v2
+        with:
+          secrets: |-
+            KEY:mtm-video-studio-platform/cloudbuild-infra-repo-ssh-key
+
+      - name: Point dev app(s) at the branch
+        env:
+          SSH_KEY: ${{ steps.key.outputs.KEY }}
+          FILES: ${{ steps.resolve.outputs.files }}
+          BRANCH: ${{ inputs.branch }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY_FILE="$RUNNER_TEMP/infra_key"
+          printf '%s\n' "$SSH_KEY" > "$KEY_FILE"
+          # Pin GitHub's published SSH host keys instead of trusting ssh-keyscan.
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
+
+          git clone -q --branch argocd-dev --depth 1 git@github.com:MTMVideo/mtm-infrastructure-v2.git "$RUNNER_TEMP/infra"
+          cd "$RUNNER_TEMP/infra"
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            changed=0
+            for FILE in $FILES; do
+              [ -f "$FILE" ] || { echo "::error::$FILE not found on argocd-dev"; exit 1; }
+              [ "$(grep -c 'targetRevision:' "$FILE")" = 1 ] || { echo "::error::$FILE must have exactly one targetRevision"; exit 1; }
+              current=$(grep 'targetRevision:' "$FILE" | sed -E 's/^[[:space:]]*targetRevision:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]*$//')
+              if [ "$current" != "$BRANCH" ]; then
+                sed -i -E "s|^([[:space:]]*)targetRevision:.*$|\1targetRevision: ${BRANCH} #branch|" "$FILE"
+                git add "$FILE"; changed=1
+              fi
+            done
+            if [ "$changed" = 0 ]; then echo "Dev already tracks $BRANCH"; exit 0; fi
+            git commit -q -m "${REPO#MTMVideo/}: point dev at ${BRANCH} (manual dev preview by ${ACTOR})"
+            if git push -q origin HEAD:argocd-dev; then
+              echo "### Dev now tracks \`${BRANCH}\` for \`${REPO}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt), retrying from the new argocd-dev tip"
+            git fetch -q --depth 1 origin argocd-dev
+            git reset -q --hard origin/argocd-dev
+          done
+          echo "::error::Push to argocd-dev failed after 3 attempts"; exit 1
+
+      - name: Remove key and clone
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/infra_key" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/infra"
